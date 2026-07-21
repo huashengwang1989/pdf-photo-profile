@@ -1,0 +1,5 @@
+reportlab>=4.0
+Pillow>=10.0
+pillow-heif>=0.13   # optional: HEIC/HEIF Live Photo support
+exifread>=3.0       # optional: EXIF datetime fallback (incl. RAW)
+rawpy>=0.18         # optional: RAW thumbnail decoding

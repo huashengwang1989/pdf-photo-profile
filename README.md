@@ -25,13 +25,19 @@ placeholder in their cell; without `exifread`, some datetimes may be omitted.
 ## Usage
 
 ```bash
-python pdf-photo-profile <path-to-folder> [options]
+python pdf-photo-profile [path-to-folder] [options]
 ```
+
+`path-to-folder` is optional and defaults to the current directory, so you
+can `cd` into a folder of photos and just run the script with no arguments.
 
 Examples:
 
 ```bash
-# Simplest: writes compiled-photos.pdf into the folder
+# From inside a folder of photos: writes compiled-photos.pdf right there
+cd ./my-trip && python /path/to/pdf-photo-profile
+
+# Or point at a folder explicitly
 python pdf-photo-profile ./my-trip
 
 # With a title, custom filename, US Letter, landscape
@@ -55,10 +61,46 @@ python pdf-photo-profile ./my-trip -t "My Trip 2026" -f trip.pdf -sz letter -o h
 | `--page-margin`, `-pm`  | `default`          | Margin on all four sides: `default`/`medium` (base) or `small`/`narrow` (half). |
 | `--dpi`                 | *(built-in cap)*   | Thumbnail resolution relative to the printed square, e.g. `72`, `150`, `300`. Higher = sharper but larger files. |
 | `--preview`             | *(off)*            | Quick look: renders the ToC page (when applicable) plus photo page 1. Footer shows an estimated total; output filename gets a `_preview` suffix. |
+| `--styles`, `-stl`      | *(auto)*           | Path to a style file (JSONC). If omitted, a `styles.jsonc` in the photo folder is picked up automatically. |
+| `--export-styles-template` | *(off)*         | Write a `styles.jsonc` template (current defaults + size flags) into the folder and exit. Prompts before overwriting. |
+| `--force`, `-y`         | *(off)*            | Overwrite the exported style template without prompting. |
 
 While running, progress is reported on stderr: a bar for thumbnail
 generation (with the current section and file), then a live page counter
 during layout. Pass `--quiet` to silence it.
+
+## Styling (style file)
+
+Every visible element can be restyled from an optional **JSONC** file
+(JSON + `//` and `/* */` comments). Point at one with `--styles path`, or drop
+a `styles.jsonc` in the photo folder and it's used automatically. Sizes are in
+**px** (1px = 1pt); colors are **`#RRGGBB`**. Any key or property you omit
+falls back to the built-in default (or a CLI size flag).
+
+Generate a fully-commented starting point that reflects the current defaults:
+
+```bash
+python pdf-photo-profile ./my-trip --export-styles-template
+# edit ./my-trip/styles.jsonc, then just re-run — it's picked up automatically
+```
+
+Styleable elements (camelCase, React-Native-ish): `page` / `pageContent` /
+`pageToc` (page margins via `padding`; the ToC page can differ from photo
+pages), `h1`–`h4` (title + subheaders), `tocSection` / `tocLine` /
+`tocLinePage`, `photoRow`, `photoCell`, `photoSquare`, `photoInfo`,
+`filename`, `datetime`, and `pagination` (the footer). Supported properties,
+where meaningful: `margin`/`padding` (4-side, or `...Horizontal`/`...Vertical`,
+or unsuffixed aggregate), `fontSize`, `lineHeight`, `color`, and `fontFamily`.
+
+Notes:
+
+- `fontFamily` accepts the built-in PDF families (`Helvetica`/`Arial`,
+  `Times`, `Courier`) or a path to a `.ttf`/`.otf`. A list gives basic
+  fallback (`["MyFont", "Helvetica"]`) — the first that loads wins; there's no
+  per-glyph mixing within one string.
+- `margin` on a page is ignored (nothing lies outside a page edge) — use
+  `padding` for the edge-to-content inset.
+- Invalid colors/sizes/fonts are warned about and skipped, keeping the default.
 
 ## Performance
 
@@ -156,6 +198,7 @@ pdf-photo-profile/
 ├── thumbnails.py    # thumbnail generation + EXIF datetime extraction
 ├── progress.py      # console progress bar
 └── render/          # PDF assembly
+    ├── theme.py     # JSONC style file: load, resolve, export template
     ├── layout.py    # per-build page geometry (Layout)
     ├── elements.py  # styles, photo cells, grid rows, heading/anchor flowables
     ├── toc.py       # ToC eligibility rule + ToC page

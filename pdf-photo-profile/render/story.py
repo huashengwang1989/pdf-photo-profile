@@ -17,15 +17,17 @@ from .elements import (
     section_key,
 )
 from .layout import Layout
+from .theme import Theme
 
 # One thumbnail result: (output_path_or_None, (w, h)_or_None).
 ThumbInfo = tuple[Optional[str], Optional[tuple[int, int]]]
 
 
-def build_story(layout: Layout, sections: list[Section], title: Optional[str],
-                thumb_info: list[ThumbInfo], keep_together: bool = True,
-                registry: Optional[dict] = None, outline: bool = False,
-                outline_offset: int = 0) -> tuple[list, list[int]]:
+def build_story(theme: Theme, layout: Layout, sections: list[Section],
+                title: Optional[str], thumb_info: list[ThumbInfo],
+                keep_together: bool = True, registry: Optional[dict] = None,
+                outline: bool = False, outline_offset: int = 0
+                ) -> tuple[list, list[int]]:
     """Build the flowable story plus a parallel list giving the number of
     photos each flowable represents (0 for headings/spacers). The counts let
     the preview mode estimate the total page count from page 1.
@@ -36,9 +38,6 @@ def build_story(layout: Layout, sections: list[Section], title: Optional[str],
     under the main title). The preview path sets it False: KeepTogether always
     reports "force a split", which Frame.addFromList (one-page fill) can't
     place, and it renders a single page anyway.
-
-    Inter-section spacing comes from each heading's level-based spacing; rows
-    within a section are separated by ``row_gap`` spacers.
 
     Headings are link/bookmark anchors: ``registry`` (if given) collects
     anchor-key -> physical page while building; ``outline`` adds sidebar
@@ -63,8 +62,9 @@ def build_story(layout: Layout, sections: list[Section], title: Optional[str],
         heading = None
         if heading_text:
             # At the top of a forced-break page, drop the extra top margin.
-            style = (heading_style(sec.level, space_before=0.0)
-                     if force_break else heading_style(sec.level))
+            style = heading_style(
+                theme.heading(sec.level),
+                space_before=0.0 if force_break else None)
             heading = HeadingP(
                 escape(heading_text), style,
                 key=("doc-title" if sec.level == 0 else section_key(i)),
@@ -82,7 +82,7 @@ def build_story(layout: Layout, sections: list[Section], title: Optional[str],
         for group in sec.groups:
             thumb_path, size = thumb_info[counter]
             counter += 1
-            cells.append(cell(layout, group, thumb_path, size))
+            cells.append(cell(theme, layout, group, thumb_path, size))
             if len(cells) == layout.cols:
                 row_tables.append(row_table(layout, cells))
                 row_counts.append(len(cells))

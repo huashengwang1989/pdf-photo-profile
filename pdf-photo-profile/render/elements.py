@@ -1,139 +1,91 @@
 """Reusable PDF building blocks: paragraph styles, photo cells, grid rows,
-heading/anchor flowables, and the page-number stamp."""
+heading/anchor flowables, and the page-number stamp. All styling comes from a
+resolved Theme so it can be overridden by the user's style file."""
 
 from __future__ import annotations
 
 from typing import Optional
 
-from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Flowable, Image, Paragraph, Table, TableStyle
 
-from constants import (
-    BOTTOM_NUM_Y,
-    CAPTION_COMPACT_MAX_SQUARE,
-    CAPTION_DATE_SIZE,
-    CAPTION_DATE_SIZE_SMALL,
-    CAPTION_NAME_SIZE,
-    CAPTION_NAME_SIZE_SMALL,
-    HEADING_SIZE_DEFAULT,
-    HEADING_SIZES,
-    HEADING_SPACE_BEFORE,
-    HEADING_SPACE_BEFORE_DEFAULT,
-    heading_space_after_factor,
-)
+from constants import BOTTOM_NUM_Y, CAPTION_COMPACT_MAX_SQUARE
 from .layout import Layout
+from .theme import HeadingStyle, TextStyle, Theme
 
 
-# ---- Paragraph styles ----------------------------------------------------
-def heading_style(level: int,
-                  space_before: Optional[float] = None) -> ParagraphStyle:
-    """H1 for level 0, H2 for level 1, etc.
-
-    ``space_before`` overrides the level's default top margin (used to zero it
-    at the top of a fresh page). Space below is a fraction of the heading's own
-    line height: ~1 line for H1, ~0.8 for H2, tapering for deeper levels.
-    """
-    size = HEADING_SIZES.get(level, HEADING_SIZE_DEFAULT)
-    leading = size * 1.2
-    if space_before is None:
-        space_before = HEADING_SPACE_BEFORE.get(level, HEADING_SPACE_BEFORE_DEFAULT)
-    space_after = heading_space_after_factor(level) * leading
+# ---- Style helpers -------------------------------------------------------
+def para_style(name: str, t: TextStyle, *, align: int = TA_CENTER,
+               left_indent: float = 0.0,
+               space_before: float = 0.0,
+               space_after: float = 0.0) -> ParagraphStyle:
+    """Build a reportlab ParagraphStyle from a resolved TextStyle."""
     return ParagraphStyle(
-        name=f"H{level + 1}_sb{int(space_before)}",
-        fontName="Helvetica-Bold",
-        fontSize=size,
-        leading=leading,
+        name=name,
+        fontName=t.font,
+        fontSize=t.size,
+        leading=t.leading,
+        textColor=t.color,
+        alignment=align,
+        leftIndent=left_indent,
         spaceBefore=space_before,
         spaceAfter=space_after,
-        textColor=colors.black,
     )
 
 
-def _name_style(size: float) -> ParagraphStyle:
+def heading_style(h: HeadingStyle, *, space_before: Optional[float] = None
+                  ) -> ParagraphStyle:
+    sb = h.space_before if space_before is None else space_before
     return ParagraphStyle(
-        name=f"Filename{int(size * 10)}",
-        fontName="Helvetica",
-        fontSize=size,
-        leading=size * 1.2,
-        alignment=TA_CENTER,
-        textColor=colors.black,
+        name="Heading",
+        fontName=h.text.font,
+        fontSize=h.text.size,
+        leading=h.text.leading,
+        textColor=h.text.color,
+        spaceBefore=sb,
+        spaceAfter=h.space_after,
     )
-
-
-def _date_style(size: float) -> ParagraphStyle:
-    return ParagraphStyle(
-        name=f"DateTime{int(size * 10)}",
-        fontName="Helvetica",
-        fontSize=size,
-        leading=size * 1.2,
-        alignment=TA_CENTER,
-        textColor=colors.grey,
-    )
-
-
-# Regular and compact (small-square) caption styles.
-NAME_STYLE = _name_style(CAPTION_NAME_SIZE)
-NAME_STYLE_SMALL = _name_style(CAPTION_NAME_SIZE_SMALL)
-DATE_STYLE = _date_style(CAPTION_DATE_SIZE)
-DATE_STYLE_SMALL = _date_style(CAPTION_DATE_SIZE_SMALL)
-
-TOC_NAME_STYLE = ParagraphStyle(
-    name="TocName",
-    fontName="Helvetica",
-    fontSize=10,
-    leading=15,
-    textColor=colors.black,
-)
-
-TOC_PAGE_STYLE = ParagraphStyle(
-    name="TocPage",
-    fontName="Helvetica",
-    fontSize=10,
-    leading=15,
-    alignment=2,  # right
-    textColor=colors.grey,
-)
 
 
 def escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _fit(w: int, h: int, box: float) -> tuple[float, float]:
-    """Scale (w, h) to fit within a square of side ``box``, keeping aspect."""
+def _fit(w: int, h: int, box_w: float, box_h: float) -> tuple[float, float]:
+    """Scale (w, h) to fit within box_w x box_h, keeping aspect."""
     if w <= 0 or h <= 0:
-        return box, box
-    scale = min(box / w, box / h)
+        return box_w, box_h
+    scale = min(box_w / w, box_h / h)
     return w * scale, h * scale
 
 
-def cell(layout: Layout, group, thumb_path: Optional[str],
+def cell(theme: Theme, layout: Layout, group, thumb_path: Optional[str],
          thumb_size: Optional[tuple[int, int]]) -> Table:
     """Build the flowable for one photo cell (image + filenames + datetime).
 
-    Caption fonts drop one level when squares get small (see
-    ``CAPTION_COMPACT_MAX_SQUARE``)."""
+    Caption fonts drop one level when squares get small; photo-square and
+    photo-info insets come from the theme."""
     compact = layout.square <= CAPTION_COMPACT_MAX_SQUARE
-    name_style = NAME_STYLE_SMALL if compact else NAME_STYLE
-    date_style = DATE_STYLE_SMALL if compact else DATE_STYLE
+    name_t = theme.filename_small if compact else theme.filename
+    date_t = theme.datetime_small if compact else theme.datetime
+    name_style = para_style("Filename", name_t)
+    date_style = para_style("DateTime", date_t)
 
-    rows: list = []
+    sq_pad = theme.square_padding
+    info_pad = theme.info_padding
+
+    # Image drawn inside the square minus the square padding.
+    box_w = max(layout.square - sq_pad.x, 1.0)
+    box_h = max(layout.square - sq_pad.y, 1.0)
     if thumb_path and thumb_size:
-        dw, dh = _fit(thumb_size[0], thumb_size[1], layout.square)
+        dw, dh = _fit(thumb_size[0], thumb_size[1], box_w, box_h)
         img = Image(thumb_path, width=dw, height=dh)
     else:
         img = Paragraph("<font color='grey'>[no preview]</font>", name_style)
-    rows.append([img])
 
-    for fname in group.filenames:
-        rows.append([Paragraph(escape(fname), name_style)])
-    if group.datetime:
-        rows.append([Paragraph(escape(group.datetime), date_style)])
-
-    inner = Table(rows, colWidths=[layout.square])
-    inner.setStyle(TableStyle([
+    rows: list = [[img]]
+    style_cmds = [
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
         ("LEFTPADDING", (0, 0), (-1, -1), 0),
         ("RIGHTPADDING", (0, 0), (-1, -1), 0),
@@ -141,11 +93,38 @@ def cell(layout: Layout, group, thumb_path: Optional[str],
         ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
         # image row: fixed square height, image sits at the bottom
         ("VALIGN", (0, 0), (0, 0), "BOTTOM"),
-        ("TOPPADDING", (0, 0), (0, 0), 0),
-        ("BOTTOMPADDING", (0, 0), (0, 0), 2),
-    ]))
+        ("TOPPADDING", (0, 0), (0, 0), sq_pad.top),
+        ("BOTTOMPADDING", (0, 0), (0, 0), sq_pad.bottom + 2),
+    ]
+
+    first_info_row = len(rows)
+    for fname in group.filenames:
+        rows.append([Paragraph(escape(fname), name_style)])
+    if group.datetime:
+        rows.append([Paragraph(escape(group.datetime), date_style)])
+    # Space above the info block.
+    if len(rows) > first_info_row and info_pad.top:
+        style_cmds.append(("TOPPADDING", (0, first_info_row),
+                           (0, first_info_row), 1 + info_pad.top))
+
+    inner = Table(rows, colWidths=[layout.square])
+    inner.setStyle(TableStyle(style_cmds))
     # Force the image row to occupy a full square so rows align.
     inner._argH[0] = layout.square  # type: ignore[attr-defined]
+
+    # Optional cell padding/margin: wrap in an outer 1-cell table.
+    cm, cp = theme.cell_margin, theme.cell_padding
+    if any((cm.x, cm.y, cp.x, cp.y)):
+        outer = Table([[inner]], colWidths=[layout.square])
+        outer.setStyle(TableStyle([
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), cp.left),
+            ("RIGHTPADDING", (0, 0), (-1, -1), cp.right),
+            ("TOPPADDING", (0, 0), (-1, -1), cm.top + cp.top),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), cm.bottom + cp.bottom),
+        ]))
+        return outer
     return inner
 
 
@@ -164,12 +143,14 @@ def row_table(layout: Layout, cells: list) -> Table:
     return table
 
 
-def stamp_page_number(layout: Layout, cnv, shown: int, total: int) -> None:
+def stamp_page_number(theme: Theme, layout: Layout, cnv,
+                      shown: int, total: int) -> None:
     """Draw '<shown> / <total>' at the bottom-right of the current page."""
+    t = theme.pagination
     cnv.saveState()
-    cnv.setFont("Helvetica", 8)
-    cnv.setFillColor(colors.grey)
-    cnv.drawRightString(layout.page_w - layout.margin, BOTTOM_NUM_Y,
+    cnv.setFont(t.font, t.size)
+    cnv.setFillColor(t.color)
+    cnv.drawRightString(layout.page_w - layout.margins.right, BOTTOM_NUM_Y,
                         f"{shown} / {total}")
     cnv.restoreState()
 

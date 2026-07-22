@@ -11,26 +11,23 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Optional
 
 from reportlab.pdfgen import canvas
-from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate
-
-from reportlab.lib import colors
-
-from constants import (
-    BASE_COL_GAP,
-    BASE_MARGIN,
-    BASE_ROW_GAP,
-    BOTTOM_NUM_Y,
-    DEFAULT_COLS,
-    PARALLEL_MIN,
-    THUMB_MAX_PX,
+from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
+    NextPageTemplate,
+    PageBreak,
+    PageTemplate,
 )
+
+from constants import BOTTOM_NUM_Y, DEFAULT_COLS, PARALLEL_MIN, THUMB_MAX_PX
 from models import Section
 from paper import resolve_page_size
 from progress import ProgressBar, ProgressFn
 from thumbnails import make_thumbnail
-from .elements import stamp_page_number
-from .layout import Layout, make_layout, scale_for
+from .elements import PageMarker, stamp_page_number
+from .layout import Layout, frame_rect, make_layout
 from .story import ThumbInfo, build_story
+from .theme import Theme, build_theme
 from .toc import should_show_toc, toc_flowables
 
 # One thumbnail job: (index, source_path, output_path).
@@ -151,35 +148,23 @@ def build_pdf(sections: list[Section], out_path: str,
               verbose: bool = True,
               jobs: Optional[int] = None,
               columns: int = DEFAULT_COLS,
-              col_gap: str = "default",
-              row_gap: str = "default",
-              page_margin: str = "default",
               dpi: Optional[float] = None,
-              preview: bool = False) -> None:
+              preview: bool = False,
+              theme: Optional[Theme] = None) -> None:
     """Render ``sections`` to a PDF at ``out_path``.
 
-    ``page_size`` is a name like 'A4' or 'letter'; ``orientation`` is
-    'vertical'/'v' (portrait) or 'horizontal'/'h' (landscape).
-    When ``verbose`` is true, progress is reported on stderr.
-    ``jobs`` sets the number of parallel worker processes for thumbnail
-    generation (None/<=0 => one per CPU core; 1 => sequential).
-    ``columns`` is the grid column count (<=0 => default of 5).
-    ``col_gap``/``row_gap``/``page_margin`` are size levels
-    ('default'/'medium'/'small'/'narrow'); 'small'/'narrow' halve the base.
-    ``dpi`` sets thumbnail resolution relative to the printed square
-    (None => current default cap).
-    ``preview`` renders only page 1 (plus a ToC page when applicable) and
-    estimates the total page count.
+    ``theme`` carries all styling (built from defaults + CLI size flags + an
+    optional style file); if None, built-in defaults are used. ``page_size``,
+    ``orientation``, and ``columns`` control page structure; ``dpi`` sets
+    thumbnail resolution; ``preview`` renders only page 1 (plus a ToC page when
+    applicable) with an estimated total page count.
     """
     resolved = resolve_page_size(page_size, orientation)
+    if theme is None:
+        theme = build_theme(None)
     cols = columns if isinstance(columns, int) and columns > 0 else DEFAULT_COLS
-    layout = make_layout(
-        resolved,
-        cols=cols,
-        margin=BASE_MARGIN * scale_for(page_margin),
-        col_gap=BASE_COL_GAP * scale_for(col_gap),
-        row_gap=BASE_ROW_GAP * scale_for(row_gap),
-    )
+    layout = make_layout(resolved, cols=cols, margins=theme.content_padding,
+                         col_gap=theme.col_gap, row_gap=theme.row_gap)
 
     workers = (os.cpu_count() or 1) if (jobs is None or jobs <= 0) else jobs
     max_px = _resolve_max_px(layout, dpi)
@@ -188,19 +173,20 @@ def build_pdf(sections: list[Section], out_path: str,
     tmp_dir = tempfile.mkdtemp(prefix="photo-thumbs-")
     try:
         if preview:
-            _render_preview(layout, sections, out_path, title, resolved,
+            _render_preview(theme, layout, sections, out_path, title, resolved,
                             total_photos, tmp_dir, workers, max_px, verbose)
         else:
-            _render_full(layout, sections, out_path, title, resolved,
+            _render_full(theme, layout, sections, out_path, title, resolved,
                          total_photos, tmp_dir, workers, max_px, verbose)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def _render_full(layout: Layout, sections: list[Section], out_path: str,
-                 title: Optional[str], resolved: tuple[float, float],
-                 total_photos: int, tmp_dir: str, workers: int,
-                 max_px: int, verbose: bool) -> None:
+def _render_full(theme: Theme, layout: Layout, sections: list[Section],
+                 out_path: str, title: Optional[str],
+                 resolved: tuple[float, float], total_photos: int,
+                 tmp_dir: str, workers: int, max_px: int,
+                 verbose: bool) -> None:
     jobs, labels = _thumb_jobs_for(sections, title, tmp_dir)
 
     parallel = workers > 1 and total_photos >= PARALLEL_MIN
@@ -212,46 +198,60 @@ def _render_full(layout: Layout, sections: list[Section], out_path: str,
     if bar is not None:
         bar.finish()
 
-    # Two-pass build: pass 1 lays out the photo story alone to learn the total
-    # photo-page count and each heading's page number (for the ToC and footer).
-    # Pass 2 renders the final file so bookmarks/links bind to correct pages.
     show_toc = should_show_toc(sections)
     outline_offset = 0 if title else -1
     photo_title = None if show_toc else title  # ToC page owns the title
 
-    def make_doc(path: str, on_page_end=None) -> BaseDocTemplate:
+    content_frame = Frame(*frame_rect(resolved, theme.content_padding),
+                          id="content", leftPadding=0, rightPadding=0,
+                          topPadding=0, bottomPadding=0)
+    toc_frame = Frame(*frame_rect(resolved, theme.toc_padding),
+                      id="toc", leftPadding=0, rightPadding=0,
+                      topPadding=0, bottomPadding=0)
+
+    def make_doc(path: str, first: str, on_page_end=None) -> BaseDocTemplate:
+        # Page 1 uses whichever template is listed first.
+        toc_tpl = PageTemplate(id="toc", frames=[toc_frame])
+        kw = {"onPageEnd": on_page_end} if on_page_end else {}
+        content_tpl = PageTemplate(id="content", frames=[content_frame], **kw)
+        order = [toc_tpl, content_tpl] if first == "toc" \
+            else [content_tpl, toc_tpl]
         doc = BaseDocTemplate(
             path, pagesize=resolved,
-            leftMargin=layout.margin, rightMargin=layout.margin,
-            topMargin=layout.margin, bottomMargin=layout.margin,
+            leftMargin=theme.content_padding.left,
+            rightMargin=theme.content_padding.right,
+            topMargin=theme.content_padding.top,
+            bottomMargin=theme.content_padding.bottom,
             title=title or "Compiled Photos",
         )
-        frame = Frame(layout.margin, layout.margin, layout.content_w,
-                      layout.usable_h, id="body",
-                      leftPadding=0, rightPadding=0, topPadding=0,
-                      bottomPadding=0)
-        kwargs = {"onPageEnd": on_page_end} if on_page_end else {}
-        doc.addPageTemplates([PageTemplate(id="main", frames=[frame], **kwargs)])
+        doc.addPageTemplates(order)
         return doc
 
+    # Two-pass build: pass 1 lays out the photo story alone (content template
+    # for every page) to learn the total page count and heading page numbers.
     if verbose:
         print("Laying out pages (pass 1/2) ...", file=sys.stderr)
     registry: dict = {}
-    story1, _ = build_story(layout, sections, photo_title, thumb_info,
+    story1, _ = build_story(theme, layout, sections, photo_title, thumb_info,
                             registry=registry, outline_offset=outline_offset)
-    pass1_doc = make_doc(os.path.join(tmp_dir, "_pass1.pdf"))
+    pass1_doc = make_doc(os.path.join(tmp_dir, "_pass1.pdf"), first="content")
     pass1_doc.build(story1)
     photo_pages = pass1_doc.page
 
-    story2, _ = build_story(layout, sections, photo_title, thumb_info,
+    story2, _ = build_story(theme, layout, sections, photo_title, thumb_info,
                             outline=True, outline_offset=outline_offset)
     page_info: dict = {}
     if show_toc:
-        # ToC front page(s) are unnumbered; a PageMarker right after the ToC's
-        # PageBreak records where numbered photo pages start.
-        story = toc_flowables(layout, sections, title, registry,
-                              page_info) + story2
+        # Page 1 = ToC (toc template/margins). Switch to 'content' *before* the
+        # page break so the first photo page uses the content template; a
+        # PageMarker then records where numbered photo pages start.
+        first_tpl = "toc"
+        story = (toc_flowables(theme, layout, sections, title, registry)
+                 + [NextPageTemplate("content"), PageBreak(),
+                    PageMarker(page_info)]
+                 + story2)
     else:
+        first_tpl = "content"
         page_info["first"] = 1
         story = story2
 
@@ -262,7 +262,7 @@ def _render_full(layout: Layout, sections: list[Section], out_path: str,
         if first is not None:
             shown = dc.page - (first - 1)
             if shown >= 1:
-                stamp_page_number(layout, cnv, shown, photo_pages)
+                stamp_page_number(theme, layout, cnv, shown, photo_pages)
         if not verbose:
             return
         if page_tty:
@@ -276,20 +276,19 @@ def _render_full(layout: Layout, sections: list[Section], out_path: str,
 
     if verbose:
         print("Laying out pages (pass 2/2) ...", file=sys.stderr)
-    make_doc(out_path, on_page_end=on_page_end).build(story)
+    make_doc(out_path, first=first_tpl, on_page_end=on_page_end).build(story)
     if verbose and page_tty:
         sys.stderr.write("\n")
         sys.stderr.flush()
 
 
-def _render_preview(layout: Layout, sections: list[Section], out_path: str,
-                    title: Optional[str], resolved: tuple[float, float],
-                    total_photos: int, tmp_dir: str, workers: int,
-                    max_px: int, verbose: bool) -> None:
+def _render_preview(theme: Theme, layout: Layout, sections: list[Section],
+                    out_path: str, title: Optional[str],
+                    resolved: tuple[float, float], total_photos: int,
+                    tmp_dir: str, workers: int, max_px: int,
+                    verbose: bool) -> None:
     """Render the ToC page (when applicable) plus photo page 1, and stamp an
     estimated total page count."""
-    # Upper bound on page-1 capacity, using the smallest plausible row height
-    # so we generate at least enough leading photos to fill the page.
     min_row_h = layout.square + layout.row_gap + 8.0   # + one short caption line
     rows_upper = max(int(layout.usable_h // max(min_row_h, 1.0)) + 2, 1)
     render_count = min(total_photos, layout.cols * rows_upper)
@@ -305,39 +304,38 @@ def _render_preview(layout: Layout, sections: list[Section], out_path: str,
 
     show_toc = should_show_toc(sections)
     photo_title = None if show_toc else title  # ToC page owns the title
-    story, counts = build_story(layout, subset, photo_title, thumb_info,
+    story, counts = build_story(theme, layout, subset, photo_title, thumb_info,
                                 keep_together=False)
 
     cnv = canvas.Canvas(out_path, pagesize=resolved)
     if title:
         cnv.setTitle(title)
 
-    def fresh_frame() -> Frame:
-        return Frame(layout.margin, layout.margin, layout.content_w,
-                     layout.usable_h, id="body",
-                     leftPadding=0, rightPadding=0, topPadding=0,
-                     bottomPadding=0)
-
     if show_toc:
-        # Unnumbered ToC page first. Entries unlinked and page numbers show as
-        # 'x': the target pages aren't generated in a preview.
-        toc = toc_flowables(layout, sections, title, {}, linked=False,
+        # Unnumbered ToC page first (its own margins). Entries unlinked and
+        # page numbers show as 'x': the target pages aren't generated here.
+        toc = toc_flowables(theme, layout, sections, title, {}, linked=False,
                             page_placeholder="x")
-        fresh_frame().addFromList(toc, cnv)
+        Frame(*frame_rect(resolved, theme.toc_padding), id="toc",
+              leftPadding=0, rightPadding=0, topPadding=0,
+              bottomPadding=0).addFromList(toc, cnv)
         cnv.showPage()
 
-    # Fill exactly one frame -> exactly the first photo page.
+    # Fill exactly one content frame -> exactly the first photo page.
     drawlist = list(story)
-    fresh_frame().addFromList(drawlist, cnv)   # draws until the page is full
+    Frame(*frame_rect(resolved, theme.content_padding), id="content",
+          leftPadding=0, rightPadding=0, topPadding=0,
+          bottomPadding=0).addFromList(drawlist, cnv)
     consumed = len(story) - len(drawlist)
     photos_on_page1 = sum(counts[:consumed]) or total_photos or 1
     est_pages = max(1, math.ceil(total_photos / photos_on_page1))
 
-    # Footer shows an estimate (target pages aren't generated in a preview).
-    cnv.setFont("Helvetica", 8)
-    cnv.setFillColor(colors.grey)
-    cnv.drawRightString(layout.page_w - layout.margin, BOTTOM_NUM_Y,
-                        f"1 / {est_pages} (estimated)")
+    # Footer estimate (target pages aren't generated in a preview).
+    t = theme.pagination
+    cnv.setFont(t.font, t.size)
+    cnv.setFillColor(t.color)
+    cnv.drawRightString(layout.page_w - theme.content_padding.right,
+                        BOTTOM_NUM_Y, f"1 / {est_pages} (estimated)")
     cnv.showPage()
     cnv.save()
 

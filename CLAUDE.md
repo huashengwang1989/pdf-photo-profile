@@ -6,6 +6,8 @@
 python pdf-photo-profile <path-to-folder> --title "This is the title for the PDF" --filename "output-filename.pdf" --size A4 --orientation vertical
 ```
 
+`<path-to-folder>` is optional; defaults to the current directory when omitted (so running with no args processes the folder you're `cd`'d into).
+
 ## Params
 
 `--title / -t`: Optional. Title for the PDF. Display as heading at Page 1. Ignore if this is not specified.
@@ -29,6 +31,10 @@ python pdf-photo-profile <path-to-folder> --title "This is the title for the PDF
 `--dpi`: Optional. Default as current (built-in thumbnail cap). User may set like `72`, `150`, `300`... (any number). Sizes thumbnail pixels relative to the printed square.
 
 `--preview`: Optional. If set, generate page 1 only (plus the ToC page when applicable, i.e. 2 pages total). Estimate the total page count from the photos / columns / rows on page 1, and append "(estimated)" behind. Output filename gets `_preview` appended (before the `_001` counter, which works the same way as normal). In preview, ToC entries are not clickable and page numbers show as "x", since the target pages are not generated.
+
+`--styles / -stl`: Optional. Path to a style file (JSONC: JSON + `//` and `/* */` comments). If not specified, a `styles.jsonc` in the photo folder is used automatically when present. Sizes are px (1px = 1pt); colors are `#RRGGBB`. Overrides defaults and params. Styleable: page/pageContent/pageToc (padding = page margins), h1..h4, tocSection/tocLine/tocLinePage, photoRow, photoCell, photoSquare, photoInfo, filename, datetime, pagination. Properties: margin/padding (4-side / horizontal / vertical / aggregate), fontSize, lineHeight, color, fontFamily (built-in families or a .ttf/.otf path; list = basic fallback).
+
+`--export-styles-template`: Optional. Write a `styles.jsonc` template (current defaults plus any size flags) into the folder and exit. The file name is always `styles.jsonc` (no `_001` counter). If it already exists, ask before replacing (use `--force / -y` to skip the prompt).
 
 ## Instruction
 

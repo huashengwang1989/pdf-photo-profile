@@ -4,21 +4,19 @@ from __future__ import annotations
 
 from typing import Optional
 
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.units import mm
-from reportlab.platypus import PageBreak, Paragraph, Table, TableStyle
+from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+from reportlab.platypus import Paragraph, Spacer, Table, TableStyle
 
 from models import Section
 from .elements import (
-    TOC_NAME_STYLE,
-    TOC_PAGE_STYLE,
     HeadingP,
-    PageMarker,
     escape,
     heading_style,
+    para_style,
     section_key,
 )
 from .layout import Layout
+from .theme import Theme, color_hex
 
 
 def should_show_toc(sections: list[Section]) -> bool:
@@ -38,49 +36,53 @@ def should_show_toc(sections: list[Section]) -> bool:
     return level1 >= 1 and (root_has_photos or level1 >= 2 or nested)
 
 
-def toc_flowables(layout: Layout, sections: list[Section],
+def toc_flowables(theme: Theme, layout: Layout, sections: list[Section],
                   title: Optional[str], pages: dict,
-                  page_info: Optional[dict] = None,
                   linked: bool = True, page_placeholder: str = "") -> list:
-    """Build the front ToC page: main title (or a 'Table of Contents:'
-    heading when no title), then entries with photo-page numbers.
+    """Build the front ToC page content: main title (or a 'Table of Contents:'
+    heading when no title), then entries with photo-page numbers. The caller
+    adds the page break / template hand-off.
 
     With ``linked`` the entry names are clickable anchors; the preview passes
     False since most link targets don't exist in a one-photo-page file, and
-    shows ``page_placeholder`` ('x') instead of unresolved page numbers. When
-    ``page_info`` is given, a page break plus start-of-content marker is
-    appended (the full build's numbering hand-off).
+    shows ``page_placeholder`` ('x') instead of unresolved page numbers.
     """
     flow: list = []
+    title_style = heading_style(theme.heading(0))
 
     if title:
-        flow.append(HeadingP(escape(title), heading_style(0),
+        flow.append(HeadingP(escape(title), title_style,
                              key="doc-title", outline_title=title,
                              outline_level=0, page_h=layout.page_h,
                              outline=True))
     else:
-        flow.append(Paragraph("Table of Contents:", heading_style(0)))
+        flow.append(Paragraph("Table of Contents:", title_style))
+
+    if theme.toc_section.top:
+        flow.append(Spacer(0, theme.toc_section.top))
+
+    line_hex = color_hex(theme.toc_line.color)
+    page_style = para_style("TocPage", theme.toc_line_page, align=TA_RIGHT)
 
     rows = []
     for i, sec in enumerate(sections):
         if sec.level < 1 or not sec.title:
             continue
         key = section_key(i)
-        indent = (sec.level - 1) * 14
-        name_style = ParagraphStyle(name=f"TocName{i}", parent=TOC_NAME_STYLE,
-                                    leftIndent=indent)
+        name_style = para_style("TocName", theme.toc_line, align=TA_LEFT,
+                                left_indent=(sec.level - 1) * 14)
         escaped = escape(sec.title)
-        text = (f'<a href="#{key}" color="#1a0dab">{escaped}</a>'
+        text = (f'<a href="#{key}" color="{line_hex}">{escaped}</a>'
                 if linked else escaped)
         name = Paragraph(text, name_style)
         page_no = pages.get(key)
         page = Paragraph(str(page_no) if page_no else page_placeholder,
-                        TOC_PAGE_STYLE)
+                        page_style)
         rows.append([name, page])
 
     if rows:
-        table = Table(rows,
-                      colWidths=[layout.content_w - 14 * mm, 14 * mm])
+        num_w = max(theme.toc_line_page.size * 2.2, 20.0)
+        table = Table(rows, colWidths=[layout.content_w - num_w, num_w])
         table.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("LEFTPADDING", (0, 0), (-1, -1), 0),
@@ -90,7 +92,4 @@ def toc_flowables(layout: Layout, sections: list[Section],
         ]))
         flow.append(table)
 
-    if page_info is not None:
-        flow.append(PageBreak())
-        flow.append(PageMarker(page_info))
     return flow
